@@ -1,0 +1,9 @@
+Outcome,Strategy A standardized risk (95% CI),Strategy B standardized risk (95% CI),"Risk difference, percentage points (95% CI)",Risk ratio (95% CI),Common odds ratio for a worse destination (95% CI),Model,Status
+Adverse discharge destination (primary composite),31.26% (26.02% to 36.50%),35.36% (29.17% to 41.55%),-4.10 (-10.25 to 2.05),0.884 (0.736 to 1.062),—,Weighted logistic regression,Primary analysis
+Discharge to skilled nursing facility,13.18% (9.57% to 16.79%),15.75% (11.26% to 20.24%),-2.57 (-6.58 to 1.44),0.837 (0.638 to 1.098),—,Firth logistic regression with original weights,Estimable
+Discharge to long-term acute care,5.32% (2.72% to 7.93%),4.90% (2.09% to 7.72%),0.42 (-2.85 to 3.68),1.085 (0.570 to 2.065),—,Firth logistic regression with original weights,Estimable
+Discharge to hospice,8.11% (5.08% to 11.14%),8.89% (5.75% to 12.03%),-0.78 (-3.67 to 2.11),0.912 (0.649 to 1.283),—,Firth logistic regression with original weights,Estimable
+In-hospital death,7.10% (4.48% to 9.73%),8.51% (5.51% to 11.50%),-1.40 (-3.80 to 1.00),0.835 (0.615 to 1.134),—,Firth logistic regression with original weights,Estimable
+90-day all-cause mortality,19.51% (15.17% to 23.85%),19.46% (14.82% to 24.10%),0.04 (-4.60 to 4.69),1.002 (0.790 to 1.272),—,Firth logistic regression with original weights,Estimable
+"Discharge home, with or without home health care",24.63% (20.09% to 29.17%),19.57% (13.21% to 25.94%),5.06 (-1.87 to 11.98),1.258 (0.900 to 1.760),—,Weighted logistic regression,Estimable
+Ordinal discharge destination (exploratory),—,—,—,—,0.783 (0.597 to 1.027),Weighted proportional-odds regression,Exploratory

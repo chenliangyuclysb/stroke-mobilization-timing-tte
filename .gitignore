@@ -1,0 +1,9 @@
+data/
+outputs/review_local/
+*.zip
+*.docx
+*.xlsx
+logs/
+.venv/
+__pycache__/
+*.pyc

@@ -1,0 +1,789 @@
+# 所有脚本从这里读取路径和参数。带 TODO 的项由 TASK_01 的结果确认后再填。
+paths:
+  root: "."
+  python: ".venv/Scripts/python.exe"
+  zips:
+    mimic_iv: "mimic-iv_3.1.zip"
+    note: "mimic-iv-note-2.2.zip"
+    ed: "mimic-iv-ed_2.2.zip"
+  raw: "data/raw"
+  parquet: "data/parquet"
+  derived: "data/derived"
+  duckdb_tmp: "data/duckdb_tmp"
+  out_aggregate: "outputs/aggregate"
+  out_review_local: "outputs/review_local"
+  logs: "logs"
+  scripts: "scripts"
+
+versions: {mimic_iv: "3.1", note: "2.2", ed: "2.2"}
+
+privacy:
+  min_cell: 10           # 计数 <10 显示为 "<10"
+  max_value_chars: 60
+
+cohort:
+  icd_ischemic: {icd9_prefix: ["43301","43311","43321","43331","43381","43391","43401","43411","43491"], icd10_prefix: ["I63"]}
+  icd_ich:      {icd9_prefix: ["431"], icd10_prefix: ["I61"]}
+  icd_sah_exclude: {icd9_prefix: ["430"], icd10_prefix: ["I60"]}
+  principal_dx_seq_num: 1
+  min_age: 18
+  first_icu_scope: first_in_eligible_admission
+  age_rule: age_at_admission
+  sah_scope: any_diagnosis
+  icd_trauma: {icd9_prefix: ['851', '852', '853', '854'], icd10_prefix: ['S06']}
+  icd_exclusion_exceptions:
+    trauma: {icd9_prefix: [], icd10_prefix: ['S06.0']}
+  icd_tumor: {icd9_prefix: ['191', '198.3', '225.0', '237.5'], icd10_prefix: ['C71', 'C79.3', 'D33', 'D43']}
+  hospital_onset_flag_rule: structural
+  hospital_onset_admission_types: [ELECTIVE, SURGICAL SAME DAY ADMISSION]
+  icu_within_hours_of_admission: 24
+  exclude_admission_locations: ["TRANSFER FROM SKILLED NURSING FACILITY"]   # 研究者已确认（decisions_01 第 3 条）
+  flag_admission_locations:                # 只打标记，不排除
+    outside_hospital_transfer: ["TRANSFER FROM HOSPITAL"]                    # 敏感性分析中剔除
+    periprocedural_review: ["PACU", "PROCEDURE SITE", "AMBULATORY SURGERY TRANSFER"]  # 可能是围手术期卒中，报告人数后再定
+  careunits_true_icu: ["Neuro Surgical Intensive Care Unit (Neuro SICU)", "Medical Intensive Care Unit (MICU)", "Surgical Intensive Care Unit (SICU)", "Medical/Surgical Intensive Care Unit (MICU/SICU)", "Cardiac Vascular Intensive Care Unit (CVICU)", "Coronary Care Unit (CCU)", "Trauma SICU (TSICU)"]
+  careunits_intermediate: ["Neuro Intermediate", "Neuro Stepdown"]       # 主分析纳入，敏感性分析剔除
+
+eras:                                      # 按近似住院年代划分（decisions_02 第 14 条）
+  primary: ["2017 - 2019"]
+  replication: ["2020 - 2022"]              # 无 Note；只用结构化协变量做时间外重复
+  sensitivity: ["2014 - 2016"]              # 真 ICU 可观察时间段的 JH-HLM 记录覆盖较低
+  excluded: ["2008 - 2010", "2011 - 2013"]  # JH-HLM 覆盖约 25%，不用
+
+time_grid:
+  t0_min_hours_after_admission: 24       # 时间零点不早于入院后 24 h
+  block_hours: 12                        # 每 12 h 一个评估节点
+  lookback_hours: 4                      # 节点处用前 4 h 的数据判断是否达标
+
+stability:                               # 方案 4.1 的建议值，可在 SAP 中修改
+  map_range: [65, 110]
+  hr_range: [50, 130]
+  spo2_min: 90
+  fio2_max: 0.6
+  peep_max: 10
+  rr_max: 30
+  rass_range: [-2, 1]
+  gcs_max_drop_12h: 1                    # 12 h 内下降 <2 分
+  icp_max: 20
+  vasopressor_no_new_or_increase_hours: 2
+  required_observed: ["hr", "map", "spo2", "rass", "gcs"]   # 这些变量在回看窗内必须有测量，否则该节点为“未知”
+
+exposure:                                # 研究者已确认（decisions_01 第 1 条）
+  jhhlm_itemids: [229321, 229319]          # 两者都是实际活动；229321 为主，229319 为早期版本、合并使用
+  jhhlm_level_rule: "取值开头的数字为等级；2a/2b/2c 均记为 2（2c = Lift to chair/bed，吊机转移，不算离床）"
+  jhhlm_oob_min: 4                         # 等级 ≥4（Transfer to chair/bed 及以上）= 离床
+  jhhlm_valid_range: [1, 8]
+  mobility_goal_itemid: 229742             # 护士设定的目标，不作暴露
+  use_activity_era: false                  # 224084 Activity 与辅助设备条目不再使用
+
+items:                                     # 以本地 d_items 为准；TASK_02 开始时再核对一次
+  code_status: {itemid: 223758, cmo_value: "Comfort measures only"}   # 另用 poe_detail 的 Code status 字段补充
+  gcs: [220739, 223900, 223901]
+  rass: 228096
+  strength: [228409, 228410, 228411, 228412]
+  cam_icu: [229324, 229325, 229326, 228334]
+  icp_numeric_label: "Intra Cranial Pressure"   # 在 d_items 中按标签查 itemid
+  evd_procedure: [229519, 229520]          # procedureevents 起止时间 = EVD 在位
+  neuro_drain: {type: 223926, level: 223930, status: 223931, drainage: 223932}
+  neuro_drain_2: {type: 227981, status: 227982, drainage: 227983, level: 227984}
+  lumbar_drain_procedure: [229524]
+  bedrest_order: null                      # POE 无结构化卧床医嘱，此条件不纳入（decisions_01 第 5 条）
+
+outcome_definition:                        # 只定义，不按组计算（结局盲态）
+  adverse: ["SKILLED NURSING FACILITY", "CHRONIC/LONG TERM ACUTE CARE", "HOSPICE", "DIED"]   # 另加 hospital_expire_flag = 1
+  favorable: ["HOME", "HOME HEALTH CARE", "REHAB", "ASSISTED LIVING"]
+  unknown: ["ACUTE HOSPITAL", "OTHER FACILITY", "HEALTHCARE FACILITY", "PSYCH FACILITY", "AGAINST ADVICE", "(缺失)"]
+
+strategies:
+  grace_hours_A: 24
+  delay_window_candidates: [24, 48]      # 由 TASK_03 按方案 4.2 规则确定
+  delay_window_primary: 24
+
+review_step1:
+  n_cases: 40
+  seed: 20261128                             # 抽样限主分析年代，且采用更新后的时间零点规则
+  window_hours_before_icu: 12
+  window_hours_after_icu: 12
+  window_days_from_icu_intime: 10
+
+environment:
+  conda_name: stroke-oob
+  python_version: "3.11"
+  conda_channel: conda-forge
+  packages: [duckdb, pandas, pyarrow, numpy, scipy, statsmodels, openpyxl, pyyaml, matplotlib, tqdm]
+  duckdb_memory_fraction: 0.60
+  duckdb_reserved_cores: 1
+
+task_01:
+  min_free_gib: 40
+  summary_file: 01_summary.md
+  questions_file: questions.md
+  archives:
+    mimic_iv: {destination: mimic-iv-3.1, modules: [hosp, icu]}
+    note: {destination: note, modules: [note], allow_flat_payload: true}
+    ed: {destination: mimic-iv-ed, modules: [ed]}
+  extraction:
+    checksum_name: SHA256SUMS.txt
+    skip_dirs: [__MACOSX]
+    skip_files: [.DS_Store]
+    buffer_bytes: 1048576
+    payload_suffix: .csv.gz
+    progress_interval_seconds: 60
+  conversion:
+    compression: zstd
+    parquet_suffix: .parquet
+    partial_suffix: .partial
+    sort_table: chartevents
+    sort_columns: [itemid]
+    rowcounts_file: 01_table_rowcounts.csv
+    heartbeat_seconds: 60
+    chart_values: {table: icu.chartevents, dictionary_module: icu, dictionary_table: d_items}
+    csv:
+      input_suffix: .csv.gz
+      delimiter: ','
+      quote: '"'
+      escape: '"'
+      encoding: utf-8-sig
+      default_type: VARCHAR
+      max_line_size: 131072
+      buffer_size: 524288
+      module_options:
+        note: {max_line_size: 16777216, buffer_size: 67108864, parallel: false}
+      column_types:
+        subject_id: INTEGER
+        hadm_id: INTEGER
+        stay_id: INTEGER
+        itemid: INTEGER
+        seq_num: INTEGER
+        icd_version: INTEGER
+        poe_seq: INTEGER
+        emar_seq: INTEGER
+        note_seq: INTEGER
+        caregiver_id: INTEGER
+        transfer_id: INTEGER
+        pharmacy_id: INTEGER
+        anchor_age: INTEGER
+        anchor_year: INTEGER
+        hospital_expire_flag: INTEGER
+        warning: INTEGER
+        isopenbag: INTEGER
+        continueinnextdept: INTEGER
+        field_ordinal: INTEGER
+        orderid: BIGINT
+        linkorderid: BIGINT
+        admittime: TIMESTAMP
+        dischtime: TIMESTAMP
+        deathtime: TIMESTAMP
+        intime: TIMESTAMP
+        outtime: TIMESTAMP
+        charttime: TIMESTAMP
+        storetime: TIMESTAMP
+        starttime: TIMESTAMP
+        stoptime: TIMESTAMP
+        endtime: TIMESTAMP
+        transfertime: TIMESTAMP
+        ordertime: TIMESTAMP
+        scheduletime: TIMESTAMP
+        dod: DATE
+        chartdate: DATE
+        valuenum: DOUBLE
+        lownormalvalue: DOUBLE
+        highnormalvalue: DOUBLE
+        los: DOUBLE
+        amount: DOUBLE
+        rate: DOUBLE
+        patientweight: DOUBLE
+        totalamount: DOUBLE
+        originalamount: DOUBLE
+        originalrate: DOUBLE
+        acuity: DOUBLE
+        temperature: DOUBLE
+        heartrate: DOUBLE
+        resprate: DOUBLE
+        o2sat: DOUBLE
+        sbp: DOUBLE
+        dbp: DOUBLE
+      table_column_types:
+        icu.datetimeevents: {value: TIMESTAMP}
+        icu.outputevents: {value: DOUBLE}
+        icu.procedureevents: {value: DOUBLE}
+    safe_columns:
+      note.discharge: [note_id, subject_id, hadm_id, note_type, note_seq, charttime, storetime]
+      note.radiology: [note_id, subject_id, hadm_id, note_type, note_seq, charttime, storetime]
+      note.radiology_detail: [note_id, subject_id, field_name, field_ordinal]
+    excluded_columns:
+      hosp.poe_detail: [field_value]
+      hosp.emar: [event_txt]
+      hosp.emar_detail: [reason_for_no_barcode, product_description_other, restart_interval]
+      hosp.prescriptions: [drug, prod_strength]
+      ed.triage: [chiefcomplaint, pain]
+      ed.vitalsign: [pain]
+    modules:
+      hosp:
+        source: mimic-iv-3.1/hosp
+        tables: [patients, admissions, diagnoses_icd, d_icd_diagnoses, procedures_icd, d_icd_procedures, transfers, services, poe, poe_detail, emar, emar_detail, prescriptions, d_labitems, omr]
+      icu:
+        source: mimic-iv-3.1/icu
+        tables: [icustays, d_items, chartevents, inputevents, procedureevents, outputevents, datetimeevents]
+      note:
+        source: note
+        tables: [discharge, radiology, radiology_detail]
+      ed:
+        source: mimic-iv-ed/ed
+        tables: [edstays, triage, vitalsign, pyxis, medrecon, diagnosis]
+  inventory:
+    directory: 01_inventory
+    files:
+      items: a_items.csv
+      values: b_values.csv
+      item_coverage: b_icu_coverage.csv
+      units: c_icu_units.csv
+      neuro_density: c_neuro_density.csv
+      note_coverage: d_note_coverage.csv
+      locations: e_locations.csv
+      poe_orders: f_poe_orders.csv
+      poe_activity: f_poe_activity.csv
+      poe_consults: f_poe_consults.csv
+      emar_coverage: g_emar_coverage.csv
+      stroke: h_stroke_candidates.csv
+    item_keywords: [activity, mobility, JH-HLM, AM-PAC, assist, lift, transfer, code status, GCS, richmond, RASS, CAM, strength, ICP, ventric, EVD, drain, bed rest, bedrest]
+    code_status_pattern: 'code[ _-]*status'
+    evd_pattern: '\bevd\b|ventriculostom|(?:external[ -]+|intra)ventricular[ -]+drain|ventricular[ -]+(?:catheter|drainage)|(?:ventricular.*csf|csf.*ventricular)'
+    chart_free_text_item_pattern: 'comments?|narrative|free[ _-]*text|notes?\b|remarks?|instructions?|description'
+    neuro_keyword: Neuro
+    note_focus_era: '2020 - 2022'
+    poe_activity_keyword: Activity
+    poe_consult_order_type: Consults
+    poe_bedrest_pattern: '\bbed[ -]*rest\b'
+    pt_ot_pattern: 'physical therap|occupational therap|\bpt\b|\bot\b'
+    vital_labels: [Heart Rate, Arterial Blood Pressure systolic, Arterial Blood Pressure diastolic, Arterial Blood Pressure mean, Non Invasive Blood Pressure systolic, Non Invasive Blood Pressure diastolic, Non Invasive Blood Pressure mean, Respiratory Rate, O2 saturation pulseoxymetry, Temperature Fahrenheit, Temperature Celsius]
+
+task_02:
+  summary_file: 02_summary.md
+  questions_file: questions.md
+  files:
+    chart_items: chart_items.parquet
+    admission_eras: admission_eras.parquet
+    poe_code_status: poe_code_status.parquet
+    chart_item_map: 02_chart_item_map.csv
+    drain_values: 02_drain_values.csv
+    icp_summary: 02_icp_summary.csv
+    poe_status_values: 02_poe_code_status_values.csv
+    cohort: cohort.parquet
+    flow: 02_flow.csv
+    cohort_counts: 02_cohort_counts.csv
+    note_coverage: 02_note_coverage.csv
+    outcome_totals: 02_outcome_totals.csv
+    admission_flags: 02_admission_flags.csv
+    grid: grid.parquet
+    exposure: exposure.parquet
+    exposure_counts: 02_exposure_counts.csv
+    exposure_strict: exposure_strict.parquet
+    exposure_counts_strict: 02_exposure_counts_strict.csv
+    workbook: step1_timeline_review.xlsx
+    retired_workbook: _作废_未设盲_step1_timeline_review.xlsx
+    review_key: step1_review_key.parquet
+    review_key_v2: step1_review_key_v2.parquet
+    review_key_v3: step1_review_key_v3.parquet
+    retired_blind_workbook: _作废_盲态v1_step1_timeline_review.xlsx
+    retired_blind_review_key: _作废_盲态v1_step1_review_key.parquet
+    retired_blind_v2_workbook: _作废_盲态v2_step1_timeline_review.xlsx
+    retired_blind_v2_review_key: _作废_盲态v2_step1_review_key_v2.parquet
+    score: 02_step1_go_nogo.md
+    score_exact: 02_step1_go_nogo_exact.md
+    design_diagnostics: 02_design_diagnostics.md
+    design_no_nodes: 02_design_no_nodes.csv
+    design_no_t0: 02_design_no_t0.csv
+    design_unknown_reasons: 02_design_unknown_reasons.csv
+    design_not_eligible_reasons: 02_design_not_eligible_reasons.csv
+    design_exposure_counts: 02_design_exposure_counts.csv
+    design_jhhlm_coverage: 02_design_jhhlm_coverage.csv
+    design_t0_timing: 02_design_t0_timing.csv
+    design_t0_flags: 02_design_t0_flags.csv
+    design_rass_comparison: 02_design_rass_comparison.csv
+    rass_fallback_items: 02_rass_fallback_items.csv
+    design_covariates: step1_design_covariates.parquet
+  chart_labels:
+    hr: [Heart Rate]
+    map: [Arterial Blood Pressure mean, Non Invasive Blood Pressure mean]
+    spo2: [O2 saturation pulseoxymetry]
+    rr: [Respiratory Rate]
+    fio2: [Inspired O2 Fraction]
+    peep: [PEEP set]
+  poe_code_status_field: Code status
+  grid_rules:
+    rass_fallback:
+      eye_itemid: 220739
+      eye_min: 3
+      invasive_ventilation_itemids: [225792]
+      continuous_categories: [Continuous Med]
+      ignored_statuses: [Bolus, Rewritten]
+      sedative_drugs:
+        propofol: [222168]
+        dexmedetomidine: [225150, 229420]
+        midazolam: [221668]
+        lorazepam: [221385]
+        ketamine: [221712]
+        fentanyl: [221744, 225942]
+        hydromorphone: [221833]
+        morphine: [225154]
+    evd_chart_items:
+      229519: {type_itemid: 223926, status_itemid: 223931, related_itemids: [223926, 223930, 223931, 223932]}
+      229520: {type_itemid: 227981, status_itemid: 227982, related_itemids: [227981, 227982, 227983, 227984]}
+    evd_status_fresh_hours: 12
+    evd_clamped_values: [Clamped]
+    evd_removed_values: [Discontinued]
+    evd_open_values: [Open, Transduced, Clotted]
+    evd_drain_type_values: [Ventricular, Lumbar]
+    evd_lumbar_type_values: [Lumbar]
+    gcs_ett_values: [No Response-ETT]
+    gcs_reference_offset_hours: 12
+    gcs_reference_lookback_hours: 8
+    fio2_percent_range: [21, 100]
+    fio2_fraction_range: [0.21, 1]
+    cmo_history: ever
+    poe_cmo_values: []
+    prior_activity_start: hospital_admission
+    block_activity_window: following
+    vasopressor_continuity_minutes: 30
+    vasopressor_continuous_categories: [Continuous Med]
+    vasopressor_ignore_status: [Bolus, Rewritten]
+    vasopressor_drugs:
+      norepinephrine:
+        itemids: [221906]
+        units: &mcg_per_kg_min
+          mcg/kg/min: {factor: 1, divide_by_weight: false}
+          mcg/min: {factor: 1, divide_by_weight: true}
+          mg/min: {factor: 1000, divide_by_weight: true}
+          mg/hour: {factor: 16.666666666666668, divide_by_weight: true}
+          mg/kg/min: {factor: 1000, divide_by_weight: false}
+          mcg/hour: {factor: 0.016666666666666666, divide_by_weight: true}
+      epinephrine: {itemids: [221289, 229617], units: *mcg_per_kg_min}
+      phenylephrine: {itemids: [221749, 229630, 229631, 229632], units: *mcg_per_kg_min}
+      dopamine: {itemids: [221662], units: *mcg_per_kg_min}
+      vasopressin:
+        itemids: [222315]
+        units:
+          units/min: {factor: 1, divide_by_weight: false}
+          units/hour: {factor: 0.016666666666666666, divide_by_weight: false}
+      angiotensin_ii:
+        itemids: [229709, 229764]
+        units:
+          ng/kg/min: {factor: 1, divide_by_weight: false}
+          mcg/kg/min: {factor: 1000, divide_by_weight: false}
+    other_conditions_omitted:
+      - 脑出血复查影像稳定及尚无结构化阈值的血压治疗目标
+      - 取栓后制动期、活动性出血及未来计划手术
+      - GCS 以外尚无已确认结构化定义的进行性神经功能恶化指标
+  exposure_timing:
+    early_hours: 24
+    late_hours: 48
+    activity_at_t0: exclude
+    activity_at_end: mobilization_first
+    early_boundary: preceding
+    late_boundary: preceding
+  review_sources:
+    ventilation_itemids: [225792, 225794, 224385, 227194, 225468, 225477]
+  review_score:
+    min_stability_determinable: 0.80
+    min_mobilization_determinable: 0.80
+    min_mobilization_confirmable: 0.80
+    max_reclassified: 0.10
+    max_mobilization_disagreement: 0.10
+    switch_denominator: stable_and_oob_classifiable
+    manual_pre_t0_policy: enrollment_error
+
+task_03:
+  summary_file: 03_summary.md
+  questions_file: questions.md
+  files:
+    note_features: note_features.parquet
+    note_extraction: 03_note_extraction.csv
+    baseline_covariates: baseline_covariates.parquet
+    tv_covariates: tv_covariates.parquet
+    covariate_missingness: 03_covariate_missingness.csv
+    thrombectomy_codes: 03_thrombectomy_codes.csv
+    structural_items: 03_structural_items.csv
+    thrombolysis_sources: 03_thrombolysis_sources.csv
+    emar_administration_values: 03_emar_administration_values.csv
+    analysis_population: analysis_population.parquet
+    flow: 03_flow.csv
+    drainage_coverage: 03_drainage_coverage.csv
+    drainage_excluded: 03_drainage_excluded.csv
+    workbook: step2_note_review.xlsx
+    review_key: step2_review_key.parquet
+    note_review_score: 03_note_review_score.md
+    note_review_score_exact: 03_note_review_score_exact.md
+    note_adjudications: note_adjudications.parquet
+    coverage: 03_coverage.md
+    coverage_counts: 03_coverage.csv
+    design_diagnostics: 03_design_diagnostics.md
+    design_overlap: 03_design_positivity.csv
+    design_adherence: 03_design_adherence.csv
+    design_ess: 03_design_ess.csv
+    design_smd: 03_design_smd.csv
+    design_weights: 03_design_weights.csv
+    supplement_text: 03_supplement_text.csv
+    supplement_design: 03_supplement_design.md
+    supplement_positivity: 03_supplement_positivity.csv
+    supplement_ess: 03_supplement_ess.csv
+    supplement_smd: 03_supplement_smd.csv
+    supplement_weights: 03_supplement_weights.csv
+    supplement_separation: 03_supplement_separation.csv
+    supplement_strata: 03_supplement_strata.csv
+    supplement_drainage: 03_supplement_drainage.csv
+    drainage_d17: 03_d17_drainage_diagnostics.csv
+    baseline_covariates_d21: baseline_covariates_d21.parquet
+    analysis_population_d18: analysis_population_d18.parquet
+    flow_d18: 03_flow_d18.csv
+    excluded_d18: 03_d18_excluded_baseline.csv
+    restricted_design: 03_d19_design.md
+    restricted_positivity: 03_d19_positivity.csv
+    restricted_ess: 03_d19_ess.csv
+    restricted_smd: 03_d19_smd.csv
+    restricted_weights: 03_d19_weights.csv
+    restricted_adherence: 03_d19_adherence.csv
+    restricted_adjustment: 03_d19_adjustment.csv
+    restricted_coverage: 03_restricted_coverage.md
+    restricted_coverage_counts: 03_restricted_coverage.csv
+    review_key_v2: step2_review_key_v2.parquet
+    retired_workbook_v1: _作废_v1_step2_note_review.xlsx
+    retired_review_key_v1: _作废_v1_step2_review_key.parquet
+    d24_design: 03_d24_replication.md
+    d24_support: 03_d24_support.csv
+    d24_exclusions: 03_d24_excluded_baseline.csv
+    d24_retained_baseline: 03_d24_retained_baseline.csv
+    d24_adherence: 03_d24_adherence.csv
+    d24_positivity: 03_d24_positivity.csv
+    d24_ess: 03_d24_ess.csv
+    d24_smd: 03_d24_smd.csv
+    d24_weights: 03_d24_weights.csv
+    d24_adjustment: 03_d24_adjustment.csv
+    d24_decision: 03_d24_decision.csv
+    analysis_population_d25: analysis_population_d25.parquet
+    flow_d25: 03_flow_d25.csv
+    supplement_coverage: 03_supplement_coverage.csv
+  restricted_analysis_columns: [discharge_location, hospital_expire_flag, deathtime, death_time, death_date, dod, dischtime, discharge_time, los, length_of_stay, mortality_90d, death_90d, outcome, adverse_outcome]
+  eligibility:
+    exclude_premorbid_dependency_primary: true
+    keep_missing_premorbid_function: true
+    exclude_in_hospital_keyword_phase1: true
+    evd_known_status_min: 0.70
+    exclude_evd_unknown_sensitivity: true
+    d18:
+      require_no_invasive_ventilation: true
+      min_gcs_motor: 5
+      withdraw_text_premorbid_exclusion: true
+    d25:
+      reference_d18_primary_n: 451
+    drainage:
+      scope: all_index_cohort
+      t0_followup_hours: 48
+      include_lumbar: true
+      presence_rule: overlap_node_lookback
+      patient_rule: all_present_nodes_known
+  text:
+    nihss_range: [0, 42]
+    nihss_priority_terms: [arrival, admission, presentation, ED, initial, here]
+    ct_window_hours: 24
+    nihss_reference_url: https://github.com/mpriscila88/StrokeNIHSS_NLP/blob/2eb19668836db28c83b8cf76cf1252b3d22d6371/Code/extract_scores.py
+    nihss_reference_version: 2eb19668836db28c83b8cf76cf1252b3d22d6371
+    supplement_social_short_max_chars: 20
+    supplement_patterns:
+      nihss:
+        nihss: '\bNIHSS\b'
+        nih_ss: '\bNIH\s+SS\b'
+        nih_stroke_scale: '\bNIH\s+stroke\s+scale\b'
+      premorbid:
+        at_baseline: '\bat\s+baseline\b'
+        baseline: '\bbaseline\b'
+        ambulat: '\bambulat\w*'
+        walker: '\bwalkers?\b'
+        cane: '\bcanes?\b'
+        wheelchair: '\bwheelchairs?\b'
+        bedbound: '\bbed[\s-]*bound\b'
+        independent: '\bindependen\w*'
+        lives_with: '\bliv(?:e|es|ed|ing)\s+with\b'
+        lives_alone: '\bliv(?:e|es|ed|ing)\s+alone\b'
+        nursing_home: '\bnursing[\s-]+homes?\b'
+  review_step2:
+    seed: 20261130
+    nihss_recorded_count: 40
+    nihss_missing_count: 20
+    in_hospital_uncertain: exclude
+    nihss_min_exact: 0.95
+  coverage_rules:
+    joint_min: 0.90
+    nihss_min: 0.50
+    premorbid_min: 0.60
+    am_pac_min: 0.50
+    am_pac_basic_itemid: 229633
+    am_pac_daily_itemid: 229634
+    am_pac_score_range: [6, 24]
+    cohort_reference_min: 1500
+  covariate_inventory:
+    thrombolytic_item_regex: 'alteplase|tenecteplase|cathflo|\btpa\b|\btnk\b|activase|tnkase'
+    thrombectomy_action_regex: 'extirpation.*percutaneous|endovascular.*(thrombectom|embolectom|removal of obstruction)|mechanical thrombectom'
+    thrombectomy_territory_regex: '(intracranial|cerebral|basilar|carotid|vertebral)[^,;]*arter(y|ies)|head and neck vessels?'
+    mobility_measure_regex: 'AM.PAC|Activity Measure for Post.Acute Care'
+    thrombectomy_exclude_regex: 'open approach|open thrombectomy|diagnostic|venous|vein|dural sinus'
+  covariates:
+    weekend_rule: omit
+    race_regex_groups:
+      white: '^WHITE'
+      black: '^BLACK'
+      hispanic: '^(HISPANIC|LATINO|SOUTH AMERICAN)'
+      asian: '^ASIAN'
+      other: '^(AMERICAN INDIAN|NATIVE HAWAIIAN|MULTIPLE|OTHER|PORTUGUESE)'
+      unknown: '^(UNKNOWN|UNABLE TO OBTAIN|PATIENT DECLINED)'
+    strength_levels:
+      'No movement': 0
+      'Muscle contraction, but no movement': 1
+      'Movement, but not against gravity': 2
+      'Lifts against gravity, no resistance': 3
+      'Some resistance': 4
+      'Full resistance': 5
+    cam_lookback_hours: 12
+    cam_components:
+      mental_change: {itemids: [229326, 228337], 'yes': ['Yes'], 'no': ['No']}
+      inattention: {itemids: [229325, 228336], 'yes': ['Yes'], 'no': ['No']}
+      altered_level: {itemids: [228334], 'yes': ['Yes'], 'no': ['No']}
+      disorganized_thinking: {itemids: [229324, 228335], 'yes': ['Yes'], 'no': ['No']}
+    dnr_chart:
+      'yes': [DNR (do not resuscitate), DNI (do not intubate), DNR / DNI, CPR Not Indicated]
+      'no': [Full code]
+    dnr_poe:
+      'yes': [Do not resuscitate (DNR/DNI), DNAR (DO NOT attempt resuscitation for cardiac arrest), CPR Not Indicated]
+      'no': [Resuscitate (Full code), 'Full code  (attempt resuscitation)']
+    consults:
+      order_type: Consults
+      pt_subtypes: [Physical Therapy]
+      ot_subtypes: [Occupational Therapy]
+      transaction_types: [New]
+    icp_monitoring_rule: record_in_vital_window
+    evd_presence_rule: task02_combined_drain_state
+    thrombolysis:
+      medication_regex: 'alteplase|tenecteplase|cathflo|\btpa\b|\btnk\b|activase|tnkase'
+      cathflo_regex: 'cathflo'
+      dose_spec_regex: '([0-9]+(?:\.[0-9]+)?)\s*(mcg|ug|µg|mg|g)\b'
+      unit_to_mg: {mcg: 0.001, ug: 0.001, 'µg': 0.001, mg: 1, g: 1000}
+      minimum_exclusive_dose_mg: 2
+      emar_not_given_yes_values: ['Y', 'Yes']
+      emar_admin_values: [Administered, Administered in Other Location, Delayed Administered, Started, Started in Other Location, Given, Bolus, IV Push]
+      emar_status_values: [Administered, Administered in Other Location, Delayed Administered, Started, Started in Other Location, Given, Bolus, IV Push, Applied, Confirmed, Delayed, Not Given, Held, Hold Dose, Refused, Stopped, Stopped in Other Location, In Other Location, Not Confirmed, Not Started, Not Stopped, Completed, ReStarted]
+      in_hospital_icd_codes: [{icd_version: 10, icd_code: '3E03317'}, {icd_version: 9, icd_code: '9910'}]
+      external_icd_codes: [{icd_version: 10, icd_code: 'Z9282'}, {icd_version: 9, icd_code: 'V4588'}]
+      icd_timing_rule: timed_evidence_priority_include_same_day
+      pharmacy_only_rule: unconfirmed
+    thrombectomy:
+      icd9_codes: ['3974']
+      icd10_regex: '03C[GHJKLPQ][34]Z[Z7]'
+      same_day_rule: include
+    elixhauser:
+      mapping_csv: config/quan_elixhauser_prefixes.csv
+      diagnosis_scope: index_admission
+      excluded_categories: [para, ond, fed, coag, wloss]
+      sensitivity_excluded_categories: [para, ond]
+      hierarchy: {hypunc: hypc, diabunc: diabc, solidtum: metacanc}
+      weights: {chf: 7, carit: 5, valv: -1, pcd: 4, pvd: 2, hypunc: 0, hypc: 0, para: 7, ond: 6, cpd: 3, diabunc: 0, diabc: 0, hypothy: 0, rf: 5, ld: 11, pud: 0, aids: 0, lymph: 9, metacanc: 12, solidtum: 4, rheumd: 0, coag: 3, obes: -4, wloss: 6, fed: 5, blane: -2, dane: -2, alcohol: 0, drug: -7, psycho: 0, depre: -3}
+    premorbid_levels:
+      walk: {independent: 0, assistance_device: 1, wheelchair_bedbound: 2}
+      adl: {independent: 0, partial_assistance: 1, dependent: 2}
+  design:
+    a_weight_method: second_block_retention_logistic
+    b_hazard_link: cloglog
+    stabilization_numerator: time_only
+    partial_12h: log_exposure_offset
+    diagnostic_time: strategy_end
+    numeric_missing: median_indicator
+    categorical_missing: explicit_level
+    truncation_scope: within_arm
+    spline_knot_quantiles: [0.1, 0.5, 0.9]
+    spline_ties: linear
+    admission_to_t0_hours_categories: [24, 36, 48]
+    fio2_without_invasive: 0.21
+    peep_without_invasive: 0
+    overlap_bins: 20
+    allowed_reason_node_statuses: [not_eligible]
+    allowed_reason_node_statuses_sensitivity: [not_eligible, unknown_activity]
+    allow_terminal_reason: true
+    allow_comfort_measures: true
+    missing_indicators: [nihss, premorbid_function]
+    positivity_quantiles: 5
+    ess_min_ratio: 0.50
+    smd_max: 0.10
+    truncation_percentiles: [1, 99]
+    delay_min_adherent_per_arm: 300
+    spline_variables: [age_at_admission, gcs, map, nihss]
+    spline_knot_count: 3
+    interaction_variable: stroke_type
+    figures_directory: figures
+  design_supplement:
+    b_model: prespecified_spline
+    minimum_level_count: 10
+    motor_bins: {'1–4': [1, 4], '5': [5, 5], '6': [6, 6]}
+    strength_bins: {'0–2': [0, 2], '3': [3, 3], '4–5': [4, 5]}
+    rass_bins: {'-2–-1': [-2, -1], '0–1': [0, 1]}
+    node_levels: [eligible, unknown]
+    firth:
+      max_iterations: 500
+      score_tolerance: 0.00000001
+      max_step_halvings: 40
+  d21:
+    lookback_days: 365
+    prior_support_locations: [SKILLED NURSING FACILITY, CHRONIC/LONG TERM ACUTE CARE, REHAB, HOME HEALTH CARE]
+    dementia_icd:
+      icd9_prefix: ['290', '2941', '3312']
+      icd10_prefix: ['F00', 'F01', 'F02', 'F03', 'F051', 'G30', 'G311']
+    dementia_reference_url: https://doi.org/10.1097/01.mlr.0000182534.19832.83
+    dementia_reference_version: Quan 2005 Table 1
+  design_restricted:
+    population_key: analysis_population_d18
+    baseline_key: baseline_covariates_d21
+    tv_key: tv_covariates
+    grid_key: grid
+    exposure_key: exposure
+    gate_max_smd: 0.20
+    adjustment_smd: 0.10
+    b_model: prespecified_spline
+    minimum_motor: 5
+    outcome_adjustment:
+      main_comparison_hours: 24
+      covariates: [insurance, ich_infratentorial]
+      sensitivity_comparison_hours: 48
+      sensitivity_covariates: [rass_eye_score, peep, race_group, marital_status, admission_location]
+  nihss_adjustment_d20:
+    main_model: false
+    sensitivity_stroke_type: ischemic
+    sensitivity_require_observed: true
+  design_replication_overlap:
+    support_rule: early_min_to_non_early_max
+    eye_source: gcs_eye
+    eye_scores: [3, 4]
+    eye_other: not_applicable
+    replication_effect_estimation: false
+    outcome_adjustment:
+      comparison_24h_covariates: [rass_eye_score]
+      comparison_48h_covariates:
+        - age_at_admission
+        - rass
+        - hr
+        - rr
+        - race_group
+        - insurance
+        - language
+        - admission_location
+        - careunit_group
+        - cam_icu_positive
+        - vasopressor
+        - dnr_dni
+        - limb_strength_min
+        - cam_icu_status
+        - dnr_dni_status
+  design_final:
+    population_key: analysis_population_d25
+    main_comparison_hours: 24
+    sensitivity_comparison_hours: 48
+    uncertain_onset_field: d25_onset_uncertain
+
+task_04:
+  files:
+    locked_sap: SAP/SAP_v1.0.md
+    sap_lock: 04_sap_lock.md
+    simulation: 04_simulation.md
+    primary: 04_primary.md
+    simulation_log: 04_simulation.log
+    primary_log: 04_primary.log
+    simulation_gate: 04_simulation.ok
+  analysis:
+    bootstrap_replicates: 500
+    bootstrap_seed: 20261128
+    simulation_seed: 20261129
+    simulation_probability: 0.30
+    interval_percentiles: [2.5, 97.5]
+    bootstrap_workers: 4
+  d26:
+    files:
+      d26_failures: 04_bootstrap_failures.md
+      d26_log: 04_d26_bootstrap.log
+      d26_gate: 04_d26_bootstrap.ok
+    maximum_failure_rate: 0.05
+    point_decimals: 4
+    numerical:
+      weights:
+        b_denominator: {maxiter: 500, tol: 1.0e-8}
+  d28:
+    files:
+      amendment: SAP/SAP_amendment_v1.2.md
+      supplementary_methods: 04_supplementary_methods.md
+      d28_main_log: 04_d28_main.log
+      d28_simulation_log: 04_d28_simulation.log
+      d28_real_log: 04_d28_real.log
+      s16_gate: 04_s16_simulation.ok
+    historical_primary_commit: fbc7df3550eb002ef0ba6022c22440d9765f3bd1
+    confidence_level: 0.95
+    maximum_failure_rate: 0.05
+    penalized_options: {max_iterations: 500, score_tolerance: 1.0e-8}
+  d29:
+    files:
+      amendment: SAP/SAP_amendment_v1.3.md
+      log: 04_d29_phase2.log
+      secondary: 04_secondary.md
+      safety: 04_safety.md
+      subgroups: 04_subgroups.md
+      sensitivity: 04_sensitivity.md
+      evalue: 04_evalue.md
+      descriptive: 04_descriptive.md
+      descriptive_cif_figure: 04_descriptive_first_oob_cif.png
+      descriptive_jhhlm_figure: 04_descriptive_jhhlm_48h.png
+      flow: 04_flow_for_manuscript.md
+      summary: 04_results_summary.md
+    minimum_events: 10
+    minimum_risk_set: 10
+    subgroup_age: 75
+    subgroups:
+      stroke_type: {ischemic: 缺血性卒中, ich: 脑出血}
+      careunit_group: {true_icu: 真 ICU, neuro_intermediate: 神经中间护理, neuro_stepdown: 神经过渡护理}
+    minimum_ess_ratio: 0.50
+    maximum_abs_smd: 0.20
+    endpoints:
+      death_days: 90
+      safety_hours: 72
+      gcs_drop: 2
+      ordinal_event_rule: merge_cumulative
+      ordinal_min_levels: 3
+      safety_ventilation_itemid: 225792
+      safety_pressor_gap_minutes: 30
+      disposition_levels:
+        - [HOME]
+        - [HOME HEALTH CARE]
+        - [REHAB, ASSISTED LIVING]
+        - [SKILLED NURSING FACILITY, CHRONIC/LONG TERM ACUTE CARE]
+        - [HOSPICE, DIED]
+      secondary_components:
+        snf: SKILLED NURSING FACILITY
+        ltac: CHRONIC/LONG TERM ACUTE CARE
+        hospice: HOSPICE
+        hospital_death: DIED
+      ordinal_fit: {max_iterations: 500, score_tolerance: 1.0e-8}
+    sensitivity:
+      s13_percentiles: [5, 95]
+      oob_thresholds: {S10: 3, S11: 5}
+      s12_minute_floor: 1
+      s2:
+        tv_numeric: [tv_gcs, tv_fio2, tv_spo2]
+        tv_categorical: [tv_rass_or_eye_group, tv_vasopressor]
+      s14:
+        imputations: 20
+        seed: 20261128
+        sweeps: 10
+        pmm_donors: 5
+        minimum_pass: 18
+        pmm_ridge: 1.0e-5
+        logistic_prior_sd: 2.5
+
+task_05:
+  manuscript_directory: manuscript
+  figure_dpi: 300
+  log_file: 05_manuscript.log
+  summary_file: 05_summary.md
